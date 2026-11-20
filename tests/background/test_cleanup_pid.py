@@ -67,7 +67,7 @@ def _wait_unreaped(pid, timeout=3):
             os.WEXITED | os.WNOHANG | os.WNOWAIT,
         )
         if info is not None:
-            return
+            return info
         time.sleep(0.01)
     pytest.fail(f"child {pid} did not exit")
 
@@ -137,6 +137,57 @@ async def test_cleanup_pid_signal_exit_status(
         assert rv == expected
         assert proc.returncode == expected
     finally:
+        _stop_sync(proc)
+
+
+@pytest.mark.skipif(not hasattr(os, "WNOWAIT"), reason="requires waitid/WNOWAIT")
+@pytest.mark.parametrize("async_cleanup", [False, True])
+async def test_cleanup_pid_sigkill_without_waiting_for_group(
+    commander, caplog, async_cleanup
+):
+    """Reap the group leader while a killed member remains a zombie."""
+    child = """
+import os
+import sys
+import time
+
+os.setpgid(0, int(sys.argv[1]))
+print("READY")
+time.sleep(60)
+"""
+    proc = commander.popen(
+        _python(child, 0),
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    member = None
+    try:
+        assert _sync_readline(proc).strip() == "READY"
+        # Both processes are our children, so only this test can reap the member.
+        member = commander.popen(
+            _python(child, proc.pid),
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        assert _sync_readline(member).strip() == "READY"
+        options = dict(
+            wait_sec=2,
+            is_pgroup=True,
+            proc=proc,
+            signals=(signal.SIGKILL,),
+            wait_for_group=False,
+        )
+        if async_cleanup:
+            result = await commander.async_cleanup_pid(proc.pid, **options)
+        else:
+            result = commander.cleanup_pid(proc.pid, **options)
+        assert result == proc.returncode == -signal.SIGKILL
+        assert _wait_unreaped(member.pid).si_status == signal.SIGKILL
+        assert commander.pid_exists(proc.pid, is_pgroup=True)
+        assert "failed to confirm termination" not in caplog.text
+    finally:
+        if member is not None:
+            _stop_sync(member)
         _stop_sync(proc)
 
 

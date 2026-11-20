@@ -522,18 +522,26 @@ class Commander:  # pylint: disable=R0904
         kill_pid=None,
         wait_sec=30,
         is_pgroup=False,
-            proc=None,
+        proc=None,
+        *,
+        signals=(signal.SIGHUP, signal.SIGKILL),
+        wait_for_group=True,
     ):
-        """Signal a pid to exit with escalating forcefulness."""
+        """Signal a process or group and reap the child.
+
+        Give each signal up to wait_sec to take effect. When signaling a
+        group with wait_for_group=False, wait only for the child to be reaped.
+        """
         if proc is not None and pid != proc.pid:
             raise ValueError("Process specified, but proc.pid != pid")
         if kill_pid is None:
             kill_pid = pid
+        check_target = not is_pgroup or wait_for_group
 
         # Kill the process
         rv = None
         reap_complete = False
-        for sn in (signal.SIGHUP, signal.SIGKILL):
+        for sn in signals:
             self.logger.debug(
                 "%s: %s %s (wait %s) %s",
                 self,
@@ -552,23 +560,20 @@ class Commander:  # pylint: disable=R0904
                 # Attempt to reap, but don't wait anymore
                 wait_sec = 1
 
-            # try each signal, waiting half the timeout before advancing
             self.logger.debug("%s: waiting %ss for pid to exit", self, wait_sec)
             for _ in Timeout(wait_sec):
-                # we want to confirm both of the following:
-                # 1. the specific pid identified by kill_pid was reaped
-                # 2. any applicable pgroups have exited
                 if not reap_complete:
                     reap_complete, rv = self.reap_pid(pid, proc)
-                if not reap_complete or self.pid_exists(kill_pid, is_pgroup=is_pgroup):
-                    await asyncio.sleep(0.1)
-                else:
+                if reap_complete and (
+                    not check_target or not self.pid_exists(kill_pid, is_pgroup)
+                ):
                     return rv
+                await asyncio.sleep(0.1)
             self.logger.debug("%s: timeout waiting on pid %s to exit", self, kill_pid)
 
         if not reap_complete:
             raise TimeoutError(f"Failed to reap pid {pid}")
-        if self.pid_exists(kill_pid, is_pgroup=is_pgroup):
+        if check_target and self.pid_exists(kill_pid, is_pgroup):
             self.logger.warning(
                 "%s: failed to confirm termination of %s %s",
                 self,
@@ -577,19 +582,34 @@ class Commander:  # pylint: disable=R0904
             )
         return rv
 
-    def cleanup_pid(self, pid, kill_pid=None, wait_sec=30, is_pgroup=False, proc=None):
-        """Signal a pid to exit with escalating forcefulness."""
+    def cleanup_pid(
+        self,
+        pid,
+        kill_pid=None,
+        wait_sec=30,
+        is_pgroup=False,
+        proc=None,
+        *,
+        signals=(signal.SIGHUP, signal.SIGKILL),
+        wait_for_group=True,
+    ):
+        """Signal a process or group and reap the child.
+
+        Give each signal up to wait_sec to take effect. When signaling a
+        group with wait_for_group=False, wait only for the child to be reaped.
+        """
         if proc is not None and pid != proc.pid:
             raise ValueError("Process specified, but proc.pid != pid")
         if isinstance(proc, asyncio.subprocess.Process):  # pylint: disable=no-member
             raise ValueError("Async process specified; cannot be reaped by sync API")
         if kill_pid is None:
             kill_pid = pid
+        check_target = not is_pgroup or wait_for_group
 
         # Kill the process
         rv = None
         reap_complete = False
-        for sn in (signal.SIGHUP, signal.SIGKILL):
+        for sn in signals:
             self.logger.debug(
                 "%s: %s %s (wait %s) %s",
                 self,
@@ -608,23 +628,20 @@ class Commander:  # pylint: disable=R0904
                 # Attempt to reap, but don't wait anymore
                 wait_sec = 1
 
-            # try each signal, waiting half the timeout before advancing
             self.logger.debug("%s: waiting %ss for pid to exit", self, wait_sec)
             for _ in Timeout(wait_sec):
-                # we want to confirm both of the following:
-                # 1. the specific pid identified by kill_pid was reaped
-                # 2. any applicable pgroups have exited
                 if not reap_complete:
                     reap_complete, rv = self.reap_pid(pid, proc)
-                if not reap_complete or self.pid_exists(kill_pid, is_pgroup=is_pgroup):
-                    time_mod.sleep(0.1)
-                else:
+                if reap_complete and (
+                    not check_target or not self.pid_exists(kill_pid, is_pgroup)
+                ):
                     return rv
+                time_mod.sleep(0.1)
             self.logger.debug("%s: timeout waiting on pid %s to exit", self, kill_pid)
 
         if not reap_complete:
             raise TimeoutError(f"Failed to reap pid {pid}")
-        if self.pid_exists(kill_pid, is_pgroup=is_pgroup):
+        if check_target and self.pid_exists(kill_pid, is_pgroup):
             self.logger.warning(
                 "%s: failed to confirm termination of %s %s",
                 self,
