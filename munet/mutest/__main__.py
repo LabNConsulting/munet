@@ -26,6 +26,7 @@ from munet.args import add_testing_args
 from munet.base import Bridge
 from munet.cli import async_cli
 from munet.compat import PytestConfig
+from munet.exceptions import MunetConfigError
 from munet.mutest import userapi as uapi
 from munet.native import L3NodeMixin
 from munet.native import Munet
@@ -69,6 +70,9 @@ async def get_unet(
                 pytestconfig=PytestConfig(args),
                 unshare_inline=unshare,
             )
+        except MunetConfigError as error:
+            # Config errors are expected user errors; propagate without a traceback.
+            raise
         except Exception as error:
             logging.debug("unet build failed: %s", error, exc_info=True)
             raise
@@ -195,9 +199,10 @@ async def collect(args: Namespace):
 async def execute_test(
     unet: Munet,
     test: Path,
-    args: Namespace,
+    args: dict,
     test_num: int,
-    exec_handler: logging.Handler,
+    logger: logging.Logger,
+    reslog: logging.Logger,
 ) -> (int, int, int, Exception):
     """Execute a test case script.
 
@@ -207,17 +212,12 @@ async def execute_test(
     Args:
         unet: a running topology.
         test: path to the test case script file.
-        args: argparse results.
+        args: argparse results as a dict.
         test_num: the number of this test case in the run.
-        exec_handler: exec file handler to add to test loggers which do not propagate.
+        logger: logger to record test run info.
+        reslog: logger to record test results.
     """
     test_name = testname_from_path(test)
-
-    # Get test case loggers
-    logger = logging.getLogger(f"mutest.output.{test_name}")
-    reslog = logging.getLogger(f"mutest.results.{test_name}")
-    logger.addHandler(exec_handler)
-    reslog.addHandler(exec_handler)
 
     # We need to send an info level log to cause the speciifc handler to be
     # created, otherwise all these debug ones don't get through
@@ -230,7 +230,7 @@ async def execute_test(
     targets["."] = unet
 
     tc = uapi.TestCase(
-        str(test_num), test_name, test, targets, args, logger, reslog, args.full_summary
+        str(test_num), test_name, test, targets, args, logger, reslog, args.get('full_summary', False)
     )
     try:
         passed, failed, e = tc.execute()
@@ -320,13 +320,22 @@ async def run_tests(args):
                             print_header(reslog, unet)
                             printed_header = True
 
+                        # Get test case loggers
+                        logger = logging.getLogger(f"mutest.output.{test_name}")
+                        reslog = logging.getLogger(f"mutest.results.{test_name}")
+                        logger.addHandler(exec_handler)
+                        reslog.addHandler(exec_handler)
+
                         passed, failed, e = await execute_test(
-                            unet, test, args, tnum, exec_handler
+                            unet, test, vars(args), tnum, logger, reslog
                         )
                 except KeyboardInterrupt as error:
                     errlog.warning("KeyboardInterrupt while running test %s", test_name)
                     passed, failed, e = 0, 0, error
                     raise
+                except MunetConfigError as error:
+                    errlog.error("Topology error in test %s: %s", test, error)
+                    passed, failed, e = 0, 0, error
                 except Exception as error:
                     logging.error(
                         "Error executing test %s: %s", test, error, exc_info=True
