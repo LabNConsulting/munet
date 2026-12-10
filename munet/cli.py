@@ -9,6 +9,7 @@
 
 import argparse
 import asyncio
+import difflib
 import functools
 import logging
 import multiprocessing
@@ -29,6 +30,7 @@ import tty
 try:
     from . import linux
     from .config import list_to_dict_with_key
+    from .exceptions import MunetCliInvalidRegexError
 except ImportError:
     # We cannot use relative imports and still run this module directly as a script, and
     # there are some use cases where we want to run this file as a script.
@@ -36,6 +38,7 @@ except ImportError:
     import linux
 
     from config import list_to_dict_with_key
+    from exceptions import MunetCliInvalidRegexError
 
 
 ENDMARKER = b"\x00END\x00"
@@ -107,117 +110,104 @@ def is_host_regex(restr):
 
 
 def get_host_regex(restr):
-    try:
-        if len(restr) < 3 or restr[0] != "/" or restr[-1] != "/":
-            return None
-        return re.compile(restr[1:-1])
-    except re.error:
-        logging.error("Invalid regex")
+    """Compile a host regex, or return None for a non-regex token."""
+    if not is_host_regex(restr):
         return None
-
-
-def host_in(restr, names):
-    """Determine if matcher is a regex that matches one of names."""
-    if not (regexp := get_host_regex(restr)):
-        return restr in names
-    for name in names:
-        if regexp.fullmatch(name):
-            return True
-    return False
+    try:
+        return re.compile(restr[1:-1])
+    except (re.error, OverflowError) as error:
+        raise MunetCliInvalidRegexError(f"Invalid regex {restr}: {error}") from error
 
 
 def expand_host(restr, names):
-    """Expand name or regexp into list of hosts."""
+    """Expand a selector, or return None if the token is not a selector."""
+    if regexp := get_host_regex(restr):
+        return [name for name in names if regexp.fullmatch(name)]
+    if restr in names:
+        return [restr]
+    return None
+
+
+def split_host_selectors(unet, tokens, all_hosts):
+    """Resolve consecutive host selectors, preserving overlapping selections.
+
+    Return hosts, remaining tokens, whether selectors were explicitly present,
+    and whether to display host banners. An explicit selection may resolve to
+    no hosts.
+    """
     hosts = []
-    regexp = get_host_regex(restr)
-    if not regexp:
-        if restr in names:
-            hosts.append(restr)
+    banner = False
+    for i, token in enumerate(tokens):
+        matches = expand_host(token, all_hosts)
+        if matches is None:
+            if i == 0 and token == "*":
+                return sorted(all_hosts), tokens[1:], True, True
+            if i == 0 and token == ".":
+                return [unet], tokens[1:], True, False
+            break
+        hosts.extend(matches)
+        banner |= is_host_regex(token)
     else:
-        for name in names:
-            if regexp.fullmatch(name):
-                hosts.append(name)
-    return sorted(hosts)
+        i = len(tokens)
+
+    # i is the index of the first non-selector token, or the size
+    # of the tokens list if all of them are consumed.
+    return sorted(hosts), tokens[i:], bool(i), banner
 
 
-def expand_hosts(restrs, names):
-    """Expand list of host names or regex into list of hosts."""
-    hosts = []
-    for restr in restrs:
-        hosts += expand_host(restr, names)
-    return sorted(hosts)
+def suggest_host(outf, name, hosts):
+    """Suggest a host only when there is a single plausible match."""
+    if not name or name in ("*", ".") or is_host_regex(name) or name in hosts:
+        return
+    matches = difflib.get_close_matches(name, hosts, n=2, cutoff=0.8)
+    if len(matches) == 1:
+        outf.write(f"% Did you mean host '{matches[0]}' instead of '{name}'?\n")
 
 
 def host_cmd_split(unet, line, toplevel):
+    """Split a inline CLI command into hosts, command, and arguments.
+
+    Returns the list of selected hosts (including duplicates), the cmd name,
+    remaining command args, whether host output banners should be printed,
+    and whether the user explicitly specified host selectors.
+    """
     all_hosts = set(unet.hosts)
-    csplit = line.split()
-    i = 0
-    banner = False
-    for i, e in enumerate(csplit):
-        if is_re := is_host_regex(e):
+    hosts, csplit, explicit, banner = split_host_selectors(
+        unet, line.split(), all_hosts
+    )
+
+    if not explicit:
+        if toplevel:
+            hosts = [unet]
+        else:
+            hosts = sorted(all_hosts)
             banner = True
-        if not host_in(e, all_hosts):
-            if not is_re:
-                break
-    else:
-        i += 1
-
-    if i == 0 and csplit and csplit[0] == "*":
-        hosts = sorted(all_hosts)
-        csplit = csplit[1:]
-        banner = True
-    elif i == 0 and csplit and csplit[0] == ".":
-        hosts = [unet]
-        csplit = csplit[1:]
-    else:
-        hosts = expand_hosts(csplit[:i], all_hosts)
-        csplit = csplit[i:]
-
-        if not hosts and not csplit[:i]:
-            if toplevel:
-                hosts = [unet]
-            else:
-                hosts = sorted(all_hosts)
-                banner = True
 
     if not csplit:
-        return hosts, "", "", True
+        return hosts, "", "", True, explicit
 
-    return hosts, csplit[0], " ".join(csplit[1:]), banner
+    return hosts, csplit[0], " ".join(csplit[1:]), banner, explicit
+
+
+def get_hosts_for_kinds(unet, kinds):
+    """Return the names of hosts eligible for the given kinds."""
+    return {
+        x for x in unet.hosts
+        if not kinds or unet.hosts[x].config.get("kind", "") in kinds
+    }
 
 
 def win_cmd_host_split(unet, cmd, kinds, defall):
-    if kinds:
-        all_hosts = {
-            x for x in unet.hosts if unet.hosts[x].config.get("kind", "") in kinds
-        }
-    else:
-        all_hosts = set(unet.hosts)
+    """Split a window CLI command into hosts, command, and arguments.
 
-    csplit = cmd.split()
-    i = 0
-    for i, e in enumerate(csplit):
-        if not host_in(e, all_hosts):
-            if not is_host_regex(e):
-                break
-    else:
-        i += 1
-
-    if i == 0 and csplit and csplit[0] == "*":
+    Returns the list of selected hosts (including duplicates), remaining
+    command args, and whether the user explicitly specified host selectors.
+    """
+    all_hosts = get_hosts_for_kinds(unet, kinds)
+    hosts, remaining, explicit, _ = split_host_selectors(unet, cmd.split(), all_hosts)
+    if not explicit and defall:
         hosts = sorted(all_hosts)
-        csplit = csplit[1:]
-    elif i == 0 and csplit and csplit[0] == ".":
-        hosts = [unet]
-        csplit = csplit[1:]
-    else:
-        hosts = expand_hosts(csplit[:i], all_hosts)
-
-        if not hosts and defall and not csplit[:i]:
-            hosts = sorted(all_hosts)
-
-    # Filter hosts based on cmd
-    cmd = " ".join(csplit[i:])
-    return hosts, cmd
+    return hosts, " ".join(remaining), explicit
 
 
 def proc_readline(fd, prompt, histfile):
@@ -376,6 +366,7 @@ async def run_command(
     kinds,
     ns_only=False,
     interactive=False,
+    explicit=False,
 ):
     """Runs a command on a set of hosts.
 
@@ -401,10 +392,14 @@ async def run_command(
     """
     if kinds:
         logging.info("Filtering hosts to kinds: %s", kinds)
-        hosts = [x for x in hosts if unet.hosts[x].config.get("kind", "") in kinds]
+        eligible = get_hosts_for_kinds(unet, kinds)
+        hosts = [x for x in hosts if x in eligible]
         logging.info("Filtered hosts: %s", hosts)
 
     if not hosts:
+        if explicit:
+            outf.write("% No host[s] matched\n")
+            return
         if not toplevel:
             return
         hosts = [unet]
@@ -523,7 +518,9 @@ class Completer:
                 set(cli_builtins) | hosts | cli_run_cmds | cli_win_cmds | top_run_cmds
             )
         elif is_window_cmd:
-            all_cmds = hosts
+            # Window cmds may be restricted to specific kinds
+            kinds = self.unet.cli_in_window_cmds[tokens[0]][4]
+            all_cmds = get_hosts_for_kinds(self.unet, kinds)
         elif tokens and tokens[0] in top_run_cmds:
             # nothing to complete if a top level command
             pass
@@ -651,12 +648,11 @@ async def doline(
         # if toplevel:
         #     ucmd = " ".join(nline.split())
         # else:
-        hosts, ucmd = win_cmd_host_split(unet, nline, kinds, False)
-        if not hosts:
-            if not toplevel:
-                return True
-            hosts = [unet]
-
+        try:
+            hosts, ucmd, explicit = win_cmd_host_split(unet, nline, kinds, False)
+        except MunetCliInvalidRegexError as error:
+            outf.write(f"% {error}\n")
+            return True
         if isinstance(execfmt, str):
             found_brace = "{}" in execfmt
         else:
@@ -668,14 +664,34 @@ async def doline(
         if not found_brace and ucmd and not toplevel:
             # CLI command does not expect user command so treat as hosts of which some
             # must be unknown
+            eligible = get_hosts_for_kinds(unet, kinds)
             unknowns = [x for x in ucmd.split() if x not in unet.hosts]
-            outf.write(f"% Unknown host[s]: {' '.join(unknowns)}\n")
+            ineligible = [
+                x for x in ucmd.split()
+                if x in unet.hosts and x not in eligible
+            ]
+            if unknowns:
+                outf.write(f"% Unknown host[s]: {' '.join(unknowns)}\n")
+                for name in unknowns:
+                    suggest_host(outf, name, eligible)
+            if ineligible:
+                outf.write(
+                    f"% Host[s] not eligible for '{cmd}': {' '.join(ineligible)}\n"
+                )
+            if not unknowns and not ineligible:
+                outf.write(f"% Unexpected host[s] selected: {ucmd}\n")
             return True
 
-        try:
-            if not hosts and toplevel:
-                hosts = [unet]
+        if not hosts:
+            if explicit or not toplevel:
+                if nline:
+                    outf.write(f"% No host[s] matched: {nline}\n")
+                else:
+                    outf.write("% No host[s] specified\n")
+                return True
+            hosts = [unet]
 
+        try:
             for host in hosts:
                 shcmd = get_shcmd(unet, host, kinds, execfmt, ucmd)
                 if toplevel or host == unet:
@@ -697,7 +713,14 @@ async def doline(
     #     banner = False
     # else:
 
-    hosts, cmd, nline, banner = host_cmd_split(unet, line, toplevel)
+    try:
+        hosts, cmd, nline, banner, explicit = host_cmd_split(unet, line, toplevel)
+    except MunetCliInvalidRegexError as error:
+        outf.write(f"% {error}\n")
+        return True
+    if explicit and not hosts:
+        outf.write("% No host[s] matched\n")
+        return True
     hoststr = "munet" if hosts == [unet] else f"{hosts}"
     logging.debug("hosts: '%s' cmd: '%s' nline: '%s'", hoststr, cmd, nline)
 
@@ -708,6 +731,7 @@ async def doline(
         cmd = ""
     else:
         outf.write(f"% Unknown command: {cmd} {nline}\n")
+        suggest_host(outf, cmd, unet.hosts)
         return True
 
     execfmt, toplevel, kinds, ns_only, interactive = unet.cli_run_cmds[cmd][2:]
@@ -726,6 +750,7 @@ async def doline(
         kinds,
         ns_only,
         interactive,
+        explicit=explicit,
     )
 
     return True
