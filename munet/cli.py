@@ -31,6 +31,7 @@ try:
     from . import linux
     from .config import list_to_dict_with_key
     from .exceptions import MunetCliInvalidRegexError
+    from .exceptions import MunetCliUnknownKindError
 except ImportError:
     # We cannot use relative imports and still run this module directly as a script, and
     # there are some use cases where we want to run this file as a script.
@@ -39,6 +40,7 @@ except ImportError:
 
     from config import list_to_dict_with_key
     from exceptions import MunetCliInvalidRegexError
+    from exceptions import MunetCliUnknownKindError
 
 
 ENDMARKER = b"\x00END\x00"
@@ -119,8 +121,30 @@ def get_host_regex(restr):
         raise MunetCliInvalidRegexError(f"Invalid regex {restr}: {error}") from error
 
 
-def expand_host(restr, names):
+def is_kind_selector(token):
+    return token.startswith("@")
+
+
+def get_known_kinds(unet):
+    return set(unet.config.get("kinds", {}))
+
+
+def get_active_kinds(unet):
+    """Return the kinds associated with instantiated hosts."""
+    return {
+        host.config["kind"]
+        for host in unet.hosts.values()
+        if host.config.get("kind")
+    }
+
+
+def expand_host(unet, restr, names):
     """Expand a selector, or return None if the token is not a selector."""
+    if is_kind_selector(restr):
+        kind = restr[1:]
+        if kind not in get_known_kinds(unet):
+            raise MunetCliUnknownKindError(kind)
+        return [name for name in names if unet.hosts[name].config.get("kind") == kind]
     if regexp := get_host_regex(restr):
         return [name for name in names if regexp.fullmatch(name)]
     if restr in names:
@@ -138,7 +162,7 @@ def split_host_selectors(unet, tokens, all_hosts):
     hosts = []
     banner = False
     for i, token in enumerate(tokens):
-        matches = expand_host(token, all_hosts)
+        matches = expand_host(unet, token, all_hosts)
         if matches is None:
             if i == 0 and token == "*":
                 return sorted(all_hosts), tokens[1:], True, True
@@ -146,7 +170,7 @@ def split_host_selectors(unet, tokens, all_hosts):
                 return [unet], tokens[1:], True, False
             break
         hosts.extend(matches)
-        banner |= is_host_regex(token)
+        banner |= is_host_regex(token) or is_kind_selector(token)
     else:
         i = len(tokens)
 
@@ -162,6 +186,13 @@ def suggest_host(outf, name, hosts):
     matches = difflib.get_close_matches(name, hosts, n=2, cutoff=0.8)
     if len(matches) == 1:
         outf.write(f"% Did you mean host '{matches[0]}' instead of '{name}'?\n")
+
+
+def report_unknown_kind(unet, outf, kind):
+    outf.write(f"% Unknown kind: {kind}\n")
+    matches = difflib.get_close_matches(kind, get_known_kinds(unet), n=2, cutoff=0.8)
+    if len(matches) == 1:
+        outf.write(f"% Did you mean kind '{matches[0]}' instead of '{kind}'?\n")
 
 
 def host_cmd_split(unet, line, toplevel):
@@ -285,6 +316,7 @@ Basic Commands:
   cli   :: open a secondary CLI window
   help  :: this help
   hosts :: list hosts
+  kinds :: list active kinds
   test  :: run mutests
   quit  :: quit the cli
 
@@ -292,6 +324,7 @@ Basic Commands:
     - '*' for all hosts
     - '.' for the parent munet
     - a regex specified between '/' (e.g., '/rtr.*/')
+    - '@KIND' for all hosts of a configured kind (e.g. @frr)
 
 New Window Commands:\n"""
         + "\n".join([f"  {ww[v][0]}\t:: {ww[v][1]}" for v in w])
@@ -453,7 +486,7 @@ async def run_command(
             outf.write(f"------- End: {host} ------\n")
 
 
-cli_builtins = ["cli", "help", "hosts", "test", "quit"]
+cli_builtins = ["cli", "help", "hosts", "kinds", "test", "quit"]
 
 
 class Completer:
@@ -527,6 +560,14 @@ class Completer:
         elif not bool(done_set & cli_run_cmds):
             all_cmds = hosts | cli_run_cmds
 
+        if text.startswith("@") and (first_token or is_window_cmd or all_cmds):
+            active_kinds = get_active_kinds(self.unet)
+            if is_window_cmd:
+                kinds = self.unet.cli_in_window_cmds[tokens[0]][4]
+                if kinds:
+                    active_kinds &= set(kinds)
+            all_cmds = {"@" + kind for kind in active_kinds}
+
         if not text:
             completes = all_cmds
         else:
@@ -559,6 +600,9 @@ async def doline(
         return True
     if cmd in ("h", "hosts"):
         outf.write(f"% Hosts:\t{' '.join(sorted(unet.hosts.keys()))}\n")
+        return True
+    if cmd in ("k", "kinds"):
+        outf.write(f"% Kinds:\t{' '.join(sorted(get_active_kinds(unet)))}\n")
         return True
     if cmd == "cli":
         await remote_cli(
@@ -650,6 +694,9 @@ async def doline(
         # else:
         try:
             hosts, ucmd, explicit = win_cmd_host_split(unet, nline, kinds, False)
+        except MunetCliUnknownKindError as error:
+            report_unknown_kind(unet, outf, error.args[0])
+            return True
         except MunetCliInvalidRegexError as error:
             outf.write(f"% {error}\n")
             return True
@@ -715,6 +762,9 @@ async def doline(
 
     try:
         hosts, cmd, nline, banner, explicit = host_cmd_split(unet, line, toplevel)
+    except MunetCliUnknownKindError as error:
+        report_unknown_kind(unet, outf, error.args[0])
+        return True
     except MunetCliInvalidRegexError as error:
         outf.write(f"% {error}\n")
         return True
@@ -802,6 +852,7 @@ async def local_cli(unet, outf, prompt, histfile, background):
     completer = Completer(unet)
     readline.parse_and_bind("tab: complete")
     readline.set_completer(completer.complete)
+    readline.set_completer_delims(readline.get_completer_delims().replace("@", ""))
 
     print("\n--- Munet CLI Starting ---\n\n")
     while True:
