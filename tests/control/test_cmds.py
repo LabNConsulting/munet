@@ -80,6 +80,23 @@ async def test_cmd_status(unet, host):
 
 
 @pytest.mark.parametrize("host", ["host1", "container1", "remote1", "hn1"])
+async def test_cmd_status_stdin(unet, host):
+    if host == "remote1":
+        await wait_remote_up(unet)
+    host = unet.hosts[host]
+
+    rc, o, e = host.cmd_status("cat", stdin="Foobar")
+    assert o == "Foobar"
+    assert e == ""
+    assert rc == 0
+
+    rc, o, e = await host.async_cmd_status("cat", stdin="Foobar")
+    assert o == "Foobar"
+    assert e == ""
+    assert rc == 0
+
+
+@pytest.mark.parametrize("host", ["host1", "container1", "remote1", "hn1"])
 async def test_cmd_nostatus(unet, host):
     if host == "remote1":
         await wait_remote_up(unet)
