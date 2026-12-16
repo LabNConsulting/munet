@@ -2276,7 +2276,30 @@ class LinuxNamespace(Commander, InterfaceMixin):
                 # Need child pid of p.pid
                 pgrep = unet.rootcmd.get_exec_path("pgrep")
                 # a sing fork was done
-                child_pid = unet.rootcmd.cmd_raises([pgrep, "-o", "-P", str(p.pid)])
+                timeout = Timeout(10)
+                child_cmd = [pgrep, "-o", "-P", str(p.pid)]
+                while True:
+                    status, child_pid, stderr = unet.rootcmd.cmd_status(
+                        child_cmd,
+                        warn=False,
+                    )
+                    if p.poll() is not None:
+                        raise MunetError(
+                            f"Namespace process {p.pid} exited during child lookup"
+                        )
+                    if status == 0:
+                        # Success
+                        break
+                    if status != 1:
+                        raise MunetError(
+                            f"Failed discovering child of namespace process {p.pid}: "
+                            f"{cmd_error(status, child_pid, stderr)}"
+                        )
+                    if timeout:
+                        raise MunetError(
+                            f"Timed out discovering child of namespace process {p.pid}"
+                        )
+                    time_mod.sleep(0.1)
                 self.pid = int(child_pid.strip())
                 self.logger.debug("%s: child of namespace process: %s", self, pid)
 
