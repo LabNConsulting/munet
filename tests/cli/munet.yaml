@@ -19,6 +19,17 @@ cli:
       format: "count HOST [HOST ...]"
       help: "Open terminals on HOST[s] performing count to 10"
       new-window: true
+    - name: "ssh-count"
+      exec: "echo count"
+      format: "ssh-count HOST [HOST ...]"
+      help: "Open terminals on sshserver hosts"
+      new-window: true
+      kinds: ["sshserver"]
+    - name: "window-echo"
+      exec: "echo {}"
+      format: "window-echo HOST [HOST ...] TEXT"
+      help: "Echo text in a new window"
+      new-window: true
     - name: "toplevel-ip"
       exec: "ip {}"
       format: "toplevel-ip IPARGS"
