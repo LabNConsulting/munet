@@ -280,6 +280,14 @@ class NodeMixin:
         commander.cmd_raises(f"rm -rf {self.rundir}")
         commander.cmd_raises(f"mkdir -p {self.rundir}")
 
+    def _get_configured_env(self):
+        """Return node environment values, preserving Munet's process identifiers."""
+        return {
+            name: entry["value"]
+            for name, entry in (self.config.get("env") or {}).items()
+            if name not in ("MUNET_PID", "MUNET_NODENAME")
+        }
+
     def _shebang_prep(self, config_key, is_file=False):
         shell_cmd = "/bin/bash"  # default shell
         if not is_file:
@@ -1335,6 +1343,7 @@ class L3NamespaceNode(L3NodeMixin, LinuxNamespace):
         # user with `ip netns add`
         self.tmpfs_mount("/run/netns")
 
+        self._configured_env = self._get_configured_env()
         super().pytest_hook_open_shell()
 
     async def _async_delete(self):
@@ -1529,12 +1538,11 @@ class L3ContainerNode(L3NodeMixin, LinuxNamespace):
         if self.extra_mounts:
             cmds += self.extra_mounts
 
-        # Add environment variables:
-        envdict = self.config.get("env", {})
-        if envdict is None:
-            envdict = {}
-        for k, v in envdict.items():
-            cmds.append(f"--env={k}={v}")
+        env_args = [
+            f"--env={name}={value}"
+            for name, value in self._get_configured_env().items()
+        ]
+        cmds.extend(env_args)
 
         # Update capabilities
         cmds += [f"--cap-add={x}" for x in self.config.get("cap-add", [])]
@@ -1674,6 +1682,7 @@ class L3ContainerNode(L3NodeMixin, LinuxNamespace):
         self.__base_cmd = [
             get_exec_path_host("podman"),
             "exec",
+            *env_args,
             f"-eMUNET_RUNDIR={self.unet.rundir}",
             f"-eMUNET_NODENAME={self.name}",
             "-i",
@@ -3692,12 +3701,7 @@ async def run_cmd_update_ceos(node, shell_cmd, cmds, cmd):
             f.write(system_mac + "\n")
         node.cmd_raises_nsonly(f"chmod 664 {dest}")
 
-    args = []
-
-    # Pass special args for the environment variables
-    if "env" in node.config:
-        args += [f"systemd.setenv={k}={v}" for k, v in node.config["env"].items()]
-
+    args = [f"systemd.setenv={k}={v}" for k, v in node._get_configured_env().items()]
     return cmds, [cmd] + args
 
 

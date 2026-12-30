@@ -1,0 +1,22 @@
+version: 1
+topology:
+  nodes:
+    - name: r1
+      env:
+        - name: NODE_VAR
+          value: "value for %NAME%"
+        - name: EMPTY
+          value: ""
+        - name: QUOTED
+          value: >-
+            a 'quoted' "$value" with spaces
+        - name: MUNET_PID
+          value: bogus
+        - name: MUNET_NODENAME
+          value: bogus
+    - name: r2
+      env:
+        - name: NODE_VAR
+          value: "value for %NAME%"
+        - name: PYTEST_CURRENT_TEST
+          value: configured

@@ -345,6 +345,7 @@ class Commander:  # pylint: disable=R0904
         self.deleting = False
         self.last = None
         self.exec_paths = {}
+        self._configured_env = {}
 
         # For running commands one time only (deals with asyncio)
         self.cmd_once_done = {}
@@ -482,9 +483,12 @@ class Commander:  # pylint: disable=R0904
         pre_cmd_list = self._get_pre_cmd(False, use_pty, ns_only=ns_only, **kwargs)
         cmd_list = [str(x) for x in cmd_list]
 
-        # os_env = {k: v for k, v in os.environ.items() if k.startswith("MUNET")}
-        # env = {**os_env, **(kwargs["env"] if "env" in kwargs else {})}
-        env = {**(kwargs["env"] if "env" in kwargs else os.environ)}
+        # An explicit env replaces the inherited environment, even when empty.
+        configured = {} if ns_only else self._configured_env
+        if "env" in kwargs:
+            env = {**configured, **kwargs["env"]}
+        else:
+            env = {**os.environ, **configured}
         if "MUNET_NODENAME" not in env:
             env["MUNET_NODENAME"] = self.name
         if "MUNET_PID" not in env and "MUNET_PID" in os.environ:
@@ -1427,17 +1431,19 @@ class Commander:  # pylint: disable=R0904
             ]
         else:
             # This is the command to execute to be inside the namespace.
-            # We are getting into trouble with quoting.
-            envvars = f"MUNET_NODENAME={self.name} NODENAME={self.name}"
+            env = {} if ns_only else self._configured_env.copy()
+            env["MUNET_NODENAME"] = self.name
+            env["NODENAME"] = self.name
             if hasattr(self, "rundir"):
-                envvars += f" RUNDIR={self.rundir}"
+                env["RUNDIR"] = self.rundir
             if "MUNET_PID" in os.environ:
-                envvars += f" MUNET_PID={os.environ.get('MUNET_PID')}"
+                env["MUNET_PID"] = os.environ["MUNET_PID"]
             if hasattr(self.unet, "config_dirname") and self.unet.config_dirname:
-                envvars += f" CONFIGDIR={self.unet.config_dirname}"
+                env["CONFIGDIR"] = self.unet.config_dirname
             elif "CONFIGDIR" in os.environ:
-                envvars += f" CONFIGDIR={os.environ['CONFIGDIR']}"
-            cmd = f"/usr/bin/env {envvars} {cmd}"
+                env["CONFIGDIR"] = os.environ["CONFIGDIR"]
+            envvars = shlex.join(f"{key}={value}" for key, value in env.items())
+            cmd = f"/usr/bin/env -- {envvars} {cmd}"
             # We need sudo b/c we are executing as the user inside the window system.
             sudo_path = get_exec_path_host(["sudo"])
             nscmd = (

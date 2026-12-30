@@ -48,7 +48,23 @@ interprets the configuration.
 Environment Variables
 ^^^^^^^^^^^^^^^^^^^^^
 
-The following enviornment variables are made available to any command executed
+Linux namespace and Podman nodes accept a list of environment variables::
+
+  topology:
+    nodes:
+      - name: r1
+        env:
+          - name: LOG_LEVEL
+            value: debug
+
+Munet sets these variables for node commands and interactive windows.
+Namespace-only commands bypass the configured values. On Linux namespace
+nodes, configured values override inherited values, and explicit Python
+``env`` entries take precedence. Munet ignores configured ``MUNET_PID`` and
+``MUNET_NODENAME`` entries. Avoid secrets here as values may appear in
+command arguments and logs.
+
+The following environment variables are made available to any command executed
 within a munet node or interactive terminal opened within a munet node. These
 variables should not be overwritten since they may be used to assist munet in
 cleaning up.

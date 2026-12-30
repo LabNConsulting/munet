@@ -57,3 +57,18 @@ match_step(
     "foobar",
     "verify bind mount works",
 )
+
+section("Configured node environments")
+
+for name in ("r1", "r2"):
+    node = get_target(name)
+    expected = f"value for {name}"
+    test_step(
+        expected in (node.rundir / "cmd.out").read_text(encoding="utf-8").splitlines(),
+        f"Check {name} startup environment",
+    )
+    match_step(name, "printenv MUNET_TEST_VAR", expected, f"Check {name} environment")
+    test_step(
+        node.cmd_raises_nsonly('echo "$MUNET_TEST_VAR"').strip() != expected,
+        f"Exclude {name} environment from namespace-only commands",
+    )

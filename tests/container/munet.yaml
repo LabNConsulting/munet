@@ -5,14 +5,24 @@ topology:
     - name: net0
   nodes:
     - name: r1
+      env:
+        - name: MUNET_TEST_VAR
+          value: "value for %NAME%"
       connections: ["net0", "r2"]
       cmd: |
+        printenv MUNET_TEST_VAR
+        export MUNET_TEST_VAR=changed
         ip addr show
     - name: r2
+      env:
+        - name: MUNET_TEST_VAR
+          value: "value for %NAME%"
       # image: ubuntu
       image: docker.io/labn/docker-ci-test:20.04
       connections: ["net0", "r1"]
       cmd: |
+        printenv MUNET_TEST_VAR
+        export MUNET_TEST_VAR=changed
         ip addr show
         tail -f /dev/null
       mounts:
