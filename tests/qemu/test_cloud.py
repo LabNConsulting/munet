@@ -26,6 +26,14 @@ async def test_qemu_up(unet):
 
 async def test_net_up(unet):
     h1 = unet.hosts["h1"]
+    r1 = unet.hosts["r1"]
+
+    logging.debug(
+        r1.cmd_raises("ip link show dev eth0 | grep 02:aa:aa:aa:aa:ee")
+    )
+    logging.debug(
+        r1.cmd_raises("ip link show dev eth1 | grep 02:aa:aa:aa:aa:ff")
+    )
 
     r_names = sorted([x for x in unet.hosts if x.startswith("r")])
     # eth1 => r1, eth2 => r2 ...

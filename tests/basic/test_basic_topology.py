@@ -87,7 +87,10 @@ async def test_autonumber_ping(unet_perfunc):
 @pytest.mark.parametrize("unet_perfunc", ["munet"], indirect=["unet_perfunc"])
 async def test_basic_config(unet_perfunc):
     unet = unet_perfunc
+    r1 = unet.hosts["r1"]
+    r2 = unet.hosts["r2"]
     r3 = unet.hosts["r3"]
+    net0 = unet.switches["net0"]
 
     o = await r3.async_cmd_raises("ping -w1 -c1 172.16.0.3")
     logging.debug("r3 ping lo (172.16.0.3) output: %s", o)
@@ -100,6 +103,21 @@ async def test_basic_config(unet_perfunc):
 
     o = await r3.async_cmd_raises("ping -w1 -c1 fe8f:ffff:33::1")
     logging.debug("r3 ping lo (fe8f:ffff:33::1) output: %s", o)
+
+    o = await r3.async_cmd_raises("ip link show dev eth2 | grep 02:aa:aa:aa:aa:aa")
+    logging.debug("r3 check for link mac (02:aa:aa:aa:aa:aa) output: %s", o)
+
+    o = await r2.async_cmd_raises("ip link show dev p2p2 | grep 02:aa:aa:aa:aa:bb")
+    logging.debug("r2 check for link mac (02:aa:aa:aa:aa:bb) output: %s", o)
+
+    o = await r1.async_cmd_raises("ip link show dev xyz0 | grep 02:aa:aa:aa:aa:cc")
+    logging.debug("r1 check for link mac (02:aa:aa:aa:aa:cc) output: %s", o)
+
+    ifname = net0.get_ns_ifname("port1")
+    o = await net0.async_cmd_raises(
+        f"ip link show dev {ifname} | grep 02:aa:aa:aa:aa:dd"
+    )
+    logging.debug("net0 check for link mac (02:aa:aa:aa:aa:dd) output: %s", o)
 
 
 @pytest.mark.parametrize("ipv6", [False, True])

@@ -25,8 +25,10 @@ topology:
       kind: disk-linux
       connections:
         - to: "mgmt0"
+          mac: "02:AA:AA:AA:AA:EE"
         - to: "h1"
           ip: 10.0.1.2/24
+          mac: "02:AA:AA:AA:AA:FF"
       qemu:
         disk-template: "https://cdimage.debian.org/images/cloud/bookworm/latest/debian-12-generic-amd64.qcow2"
     - name: r2

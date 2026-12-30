@@ -2164,7 +2164,14 @@ class L3QemuVM(L3NodeMixin, LinuxNamespace):
         del self.tapnames[hname]
         del self.host_intfs[hname]
 
-    async def create_tap(self, index, ifname, mtu=None, driver="virtio-net-pci"):
+    async def create_tap(
+        self,
+        index,
+        ifname,
+        mtu=None,
+        driver="virtio-net-pci",
+        mac=None,
+    ):
         # XXX we shouldn't be doign a tap on a bridge with a veth
         # we should just be using a tap created earlier which was connected to the
         # bridge. Except we need to handle the case of p2p qemu <-> namespace
@@ -2175,7 +2182,8 @@ class L3QemuVM(L3NodeMixin, LinuxNamespace):
         tapindex = self.unet.tapcount
         self.unet.tapcount += 1
 
-        mac = f"02:aa:aa:aa:{index:02x}:{self.id:02x}"
+        if mac is None:
+            mac = f"02:aa:aa:aa:{index:02x}:{self.id:02x}"
         # nic = "tap,model=virtio-net-pci"
         # qemu -net nic,model=virtio,addr=1a:46:0b:ca:bc:7b -net tap,fd=3 3<>/dev/tap11
         self.cmd_raises(f"ip address flush dev {ifname}")
@@ -2472,7 +2480,11 @@ class L3QemuVM(L3NodeMixin, LinuxNamespace):
             devaddr = conn.get("physical", "")
             # Eventually we should get the MAC from /sys
             if not devaddr:
-                mac = self.tapmacs.get(ifname, f"02:aa:aa:aa:{index:02x}:{self.id:02x}")
+                mac = conn.get("mac")
+                if mac is None:
+                    mac = self.tapmacs.get(
+                        ifname, f"02:aa:aa:aa:{index:02x}:{self.id:02x}"
+                    )
                 nic = {
                     "match": {"macaddress": str(mac)},
                     "set-name": ifname,
@@ -2691,8 +2703,9 @@ users:
                 mtu = conn.get("mtu")
                 if not mtu and conn["to"] in self.unet.switches:
                     mtu = self.unet.switches[conn["to"]].config.get("mtu")
+                mac = conn.get("mac", None)
                 tapargs = await self.create_tap(
-                    index, conn["name"], mtu=mtu, driver=driver
+                    index, conn["name"], mtu=mtu, driver=driver, mac=mac
                 )
                 tapargs[-1] += f",addr={pciaddr}"
                 args += tapargs
@@ -3383,7 +3396,9 @@ ff02::2\tip6-allrouters
             else:
                 mtu = c2.get("mtu")
 
-            super().add_link(node1, node2, if1, if2, mtu=mtu)
+            mac1 = None if node1.is_vm else c1.get("mac", None)
+            mac2 = None if node2.is_vm else c2.get("mac", None)
+            super().add_link(node1, node2, if1, if2, mtu=mtu, mac1=mac1, mac2=mac2)
 
         if isp2p:
             node1.set_p2p_addr(node2, c1, c2)
